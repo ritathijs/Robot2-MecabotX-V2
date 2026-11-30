@@ -411,6 +411,35 @@ class StartupAmclConfirmationTest(unittest.TestCase):
         self.node.on_amcl(pose(x=12.0, y=-16.0, stamp=201))
         self.assertTrue(self.node.state.robot_active)
 
+    def test_failed_undock_warns_without_replacing_charging_screen(self):
+        for admin_open in (False, True):
+            with self.subTest(admin_open=admin_open):
+                self.setUp()
+                self.node.state.robot_active = True
+                self.node.state.admin_open = admin_open
+                self.node.state.last_undocked_monotonic = 100.0
+                self.node.on_recharge_event(SimpleNamespace(data="0ROBOT-CHARGING"))
+                events = [
+                    call.args[0].data
+                    for call in self.node.screen_pub.publish.call_args_list
+                ]
+                self.assertEqual(
+                    events,
+                    ["robot-error-undock"] + ([] if admin_open else ["robot-charging"]),
+                )
+                self.assertEqual(self.node.state.last_screen, "robot-charging")
+                self.assertFalse(self.node.state.robot_active)
+
+    def test_normal_charging_does_not_show_undock_warning(self):
+        self.node.state.robot_active = True
+        self.node.state.last_undocked_monotonic = 60.0
+        self.node.on_recharge_event(SimpleNamespace(data="0ROBOT-CHARGING"))
+        events = [
+            call.args[0].data
+            for call in self.node.screen_pub.publish.call_args_list
+        ]
+        self.assertEqual(events, ["robot-charging"])
+
     def test_pushed_onto_dock_shows_charging_screen_and_recovers(self):
         self.node.state.startup_location_resolved = True
         self.node.state.robot_active = False

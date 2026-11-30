@@ -1505,20 +1505,22 @@ class RobotStateManager(Node):
                 self.state.dock_wake_pending = False
 
         if show_charging_screen:
-            screen = "robot-error-undock" if undock_failed else "robot-charging"
             if undock_failed:
                 self.get_logger().error(
-                    "[Docking] Robot nog op het laadstation na loskoppelen; "
+                    "[Docking] Opnieuw laden kort na loskoppelen; "
                     "controleer de bekrachtiging van de motoren (noodstop)."
                 )
+                warning_msg = String()
+                warning_msg.data = "robot-error-undock"
+                self.screen_pub.publish(warning_msg)
             with self.lock:
-                self.state.last_screen = screen
+                self.state.last_screen = "robot-charging"
                 admin_open = (
                     self.state.admin_open or self.state.admin_login_open
                 )
             if not admin_open:
                 screen_msg = String()
-                screen_msg.data = screen
+                screen_msg.data = "robot-charging"
                 self.screen_pub.publish(screen_msg)
 
         self._publish_status_snapshot()
