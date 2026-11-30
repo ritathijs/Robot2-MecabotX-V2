@@ -68,6 +68,7 @@ class RobotState:
     startup_location_failed: bool = False
     startup_dock_fallback_active: bool = False
     dock_wake_pending: bool = False
+    last_undocked_monotonic: float = 0.0
     # De laadpaalpose werd niet door AMCL bevestigd (geduwd/gedreven robot,
     # driftende AMCL): niet blijven herhalen, maar AprilTag-lokalisatie gebruiken.
     dock_pose_rejected: bool = False
@@ -93,6 +94,7 @@ class RobotStateManager(Node):
     STARTUP_SENSOR_TIMEOUT_SEC = 120.0
     LOCALIZATION_RECOVERY_TIMEOUT_SEC = 8.0
     STARTUP_AMCL_TIMEOUT_SEC = 30.0
+    UNDOCK_FAILURE_WINDOW_SEC = 30.0
     STARTUP_AMCL_REPUBLISH_SEC = 1.0
     STARTUP_AMCL_POSITION_TOLERANCE_M = 0.5
     STARTUP_AMCL_YAW_TOLERANCE_RAD = 0.5
@@ -1114,7 +1116,11 @@ class RobotStateManager(Node):
 
         with self.lock:
             self.state.received_amcl = True
+            was_active = self.state.robot_active
             location = self._confirm_startup_amcl_locked(msg, amcl_good)
+            activated_by_confirmation = (
+                not was_active and self.state.robot_active
+            )
             self.state.localization_valid = (
                 self.state.startup_location_resolved
                 and (amcl_good or self.state.at_station or self.state.charging)
@@ -1127,6 +1133,11 @@ class RobotStateManager(Node):
                 f"[Localization] Startlocatie {location} door een recente "
                 "overeenkomende AMCL-pose bevestigd."
             )
+            if activated_by_confirmation:
+                self.get_logger().info(
+                    "[Robot] Robot geactiveerd na bevestiging van de "
+                    f"startlocatie ({location})."
+                )
         self.get_logger().info(
             "[Localization] AMCL covariance "
             f"({cov_x:.3f}, {cov_y:.3f}, {cov_yaw:.3f}); "
@@ -1446,6 +1457,7 @@ class RobotStateManager(Node):
         self.get_logger().info(f"[Docking] Event ontvangen: {event}")
 
         show_charging_screen = event.endswith("ROBOT-CHARGING")
+        undock_failed = False
 
         with self.lock:
             if event.endswith("DRIVE-TO-DOCK-SUCCESS"):
@@ -1455,6 +1467,13 @@ class RobotStateManager(Node):
                     self.state.localization_valid = True
 
             elif event.endswith("ROBOT-CHARGING"):
+                # Kort na ROBOT-UNDOCKED weer laden: de robot is niet weggereden.
+                undock_failed = (
+                    self.state.robot_active
+                    and self.state.last_undocked_monotonic > 0.0
+                    and time.monotonic() - self.state.last_undocked_monotonic
+                    <= self.UNDOCK_FAILURE_WINDOW_SEC
+                )
                 self.state.startup_dock_fallback_active = False
                 self._clear_remote_locations_locked()
                 self.state.dock_pose_rejected = False
@@ -1470,6 +1489,7 @@ class RobotStateManager(Node):
                 self.state.charging = False
 
             elif event.endswith("ROBOT-UNDOCKED"):
+                self.state.last_undocked_monotonic = time.monotonic()
                 self.state.charging = False
                 self.state.docked = False
                 self.state.at_station = False
@@ -1485,14 +1505,20 @@ class RobotStateManager(Node):
                 self.state.dock_wake_pending = False
 
         if show_charging_screen:
+            screen = "robot-error-undock" if undock_failed else "robot-charging"
+            if undock_failed:
+                self.get_logger().error(
+                    "[Docking] Robot nog op het laadstation na loskoppelen; "
+                    "controleer de bekrachtiging van de motoren (noodstop)."
+                )
             with self.lock:
-                self.state.last_screen = "robot-charging"
+                self.state.last_screen = screen
                 admin_open = (
                     self.state.admin_open or self.state.admin_login_open
                 )
             if not admin_open:
                 screen_msg = String()
-                screen_msg.data = "robot-charging"
+                screen_msg.data = screen
                 self.screen_pub.publish(screen_msg)
 
         self._publish_status_snapshot()
@@ -1783,9 +1809,15 @@ class RobotStateManager(Node):
 
             self._restore_sleep_screen_if_needed()
             self._publish_status_snapshot()
-            self.get_logger().info(
-                f"Robot actief-status gewijzigd naar {new_status}."
-            )
+            if result == "pending":
+                self.get_logger().info(
+                    "[Robot] Activeerknop: robot blijft inactief tot de "
+                    "laadstationpose is bevestigd."
+                )
+            else:
+                self.get_logger().info(
+                    f"Robot actief-status gewijzigd naar {new_status}."
+                )
 
             if bridge is not None:
                 bridge.send_active_status_to_pi(new_status)
