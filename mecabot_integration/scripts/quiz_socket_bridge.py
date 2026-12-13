@@ -63,6 +63,7 @@ class QuizSocketBridge(Node):
 
         # Run-flag voor nette shutdown
         self._running = True
+        self._stop_event = threading.Event()
         self._last_active_sent = None
 
         # Socket thread handle
@@ -139,19 +140,24 @@ class QuizSocketBridge(Node):
     # Start socket.io client (in aparte thread)
     # -----------------------------
     def _start_socketio(self):
-        try:
-            # wait=True zorgt dat connect blokkeert tot connected of timeout
-            self.sio.connect(self._server_url, wait=True, transports=['websocket'])
-            # geen blocking wait() hier; callbacks blijven in achtergrond
-            self.get_logger().info("Socket.IO connectie gestart (background thread).")
-        except Exception as e:
-            # push connect error naar queue zodat ROS-thread het kan loggen
-            self._enqueue_event("connect_error", {"error": str(e)})
-            # logger is beschikbaar in deze thread omdat node nog niet destroyed
+        while not self._stop_event.is_set():
             try:
-                self.get_logger().error(f"Socket.IO connect faalde: {e}")
-            except Exception:
-                print(f"Socket.IO connect faalde: {e}")
+                self.sio.connect(self._server_url, wait=True, transports=['websocket'])
+            except socketio.exceptions.ConnectionError as e:
+                if self._stop_event.is_set():
+                    return
+                self._enqueue_event("connect_error", {"error": str(e)})
+                self.get_logger().error(
+                    f"Socket.IO connect faalde: {e}; nieuwe poging over 5 seconden."
+                )
+                self._stop_event.wait(5.0)
+                continue
+
+            if self._stop_event.is_set():
+                self.sio.disconnect()
+            else:
+                self.get_logger().info("Socket.IO connectie gestart (background thread).")
+            return
 
     # -----------------------------
     # Queue helper (thread-safe)
@@ -402,6 +408,7 @@ class QuizSocketBridge(Node):
     # ============================================================
     def shutdown(self, join_timeout: float = 1.0):
         self._running = False
+        self._stop_event.set()
         try:
             if hasattr(self, 'sio') and self.sio is not None and getattr(self.sio, "connected", False):
                 self.sio.disconnect()

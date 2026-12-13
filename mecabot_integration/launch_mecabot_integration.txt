@@ -27,6 +27,8 @@ ros2 run april_tabloo april_tabloo
 
 # De statusverwerking zit in RobotStateManager, gestart door de Quiz Socket Bridge.
 # Start geen aparte status_reader-node.
+# Als de Pi-server bij het starten niet bereikbaar is, probeert de bridge
+# elke 5 seconden opnieuw te verbinden totdat de verbinding slaagt.
 
 
 
