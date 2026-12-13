@@ -1,6 +1,9 @@
 import ast
 from pathlib import Path
+import queue
+import threading
 from threading import Event, Thread
+import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, call
@@ -25,6 +28,9 @@ module = ast.Module(
 )
 namespace = {
     "Node": object,
+    "queue": queue,
+    "threading": threading,
+    "time": time,
     "socketio": SimpleNamespace(exceptions=SimpleNamespace(ConnectionError=SocketConnectionError)),
 }
 exec(compile(ast.fix_missing_locations(module), str(source), "exec"), namespace)
@@ -88,6 +94,35 @@ class SocketBridgeReconnectTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "invalid configuration"):
             self.bridge._start_socketio()
         self.bridge.sio.connect.assert_called_once()
+
+    def test_warning_dismissal_is_acknowledged_after_ros_thread_processing(self):
+        self.bridge._event_queue = queue.Queue()
+        self.bridge._enqueue_event = QuizSocketBridge._enqueue_event.__get__(self.bridge)
+        self.bridge.state_manager_callback = Mock(return_value=True)
+        self.bridge.is_moving = False
+        result = []
+        worker = Thread(target=lambda: result.append(
+            self.bridge._on_undock_warning_dismiss("warning-1")
+        ))
+        worker.start()
+        for _ in range(100):
+            if not self.bridge._event_queue.empty():
+                break
+            time.sleep(0.01)
+        self.bridge._on_timer()
+        worker.join(timeout=1)
+        self.assertFalse(worker.is_alive())
+        self.assertEqual(result, [{"dismissed": True}])
+        self.bridge.state_manager_callback.assert_called_once_with(
+            "undock_warning_dismiss", "warning-1"
+        )
+
+    def test_undock_warning_id_is_sent_as_socket_payload(self):
+        self.bridge.sio.connected = True
+        self.bridge._on_ros_screen_command(
+            SimpleNamespace(data="robot-error-undock:warning-1")
+        )
+        self.bridge.sio.emit.assert_called_once_with("robot-error-undock", "warning-1")
 
 
 if __name__ == "__main__":

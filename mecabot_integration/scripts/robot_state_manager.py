@@ -5,6 +5,7 @@ from threading import Lock
 from copy import deepcopy
 import json
 import math
+import uuid
 import time
 from typing import Any
 
@@ -69,6 +70,8 @@ class RobotState:
     startup_dock_fallback_active: bool = False
     dock_wake_pending: bool = False
     last_undocked_monotonic: float = 0.0
+    # Blijft in geheugen tot de Pi het sluiten bevestigt; niet over procesherstarts.
+    pending_undock_warning: str | None = None
     # De laadpaalpose werd niet door AMCL bevestigd (geduwd/gedreven robot,
     # driftende AMCL): niet blijven herhalen, maar AprilTag-lokalisatie gebruiken.
     dock_pose_rejected: bool = False
@@ -1474,6 +1477,10 @@ class RobotStateManager(Node):
                     and time.monotonic() - self.state.last_undocked_monotonic
                     <= self.UNDOCK_FAILURE_WINDOW_SEC
                 )
+                if undock_failed:
+                    # Een uniek ID voorkomt dat een oude bevestiging een nieuwe melding sluit.
+                    self.state.pending_undock_warning = uuid.uuid4().hex
+                    warning_id = self.state.pending_undock_warning
                 self.state.startup_dock_fallback_active = False
                 self._clear_remote_locations_locked()
                 self.state.dock_pose_rejected = False
@@ -1511,7 +1518,7 @@ class RobotStateManager(Node):
                     "controleer de bekrachtiging van de motoren (noodstop)."
                 )
                 warning_msg = String()
-                warning_msg.data = "robot-error-undock"
+                warning_msg.data = f"robot-error-undock:{warning_id}"
                 self.screen_pub.publish(warning_msg)
             with self.lock:
                 self.state.last_screen = "robot-charging"
@@ -1930,6 +1937,20 @@ class RobotStateManager(Node):
         elif event == "connect":
             with self.lock:
                 self.state.network_ok = True
+                warning_id = self.state.pending_undock_warning
+            # De Pi kan de eerdere melding gemist zijn of opnieuw gestart zijn.
+            if warning_id:
+                warning_msg = String()
+                warning_msg.data = f"robot-error-undock:{warning_id}"
+                self.screen_pub.publish(warning_msg)
+
+        elif event == "undock_warning_dismiss":
+            with self.lock:
+                # None maakt een herhaalde bevestiging na een verloren antwoord veilig.
+                if self.state.pending_undock_warning not in (None, data):
+                    return False
+                self.state.pending_undock_warning = None
+            return True
 
         elif event == "disconnect":
             with self.lock:

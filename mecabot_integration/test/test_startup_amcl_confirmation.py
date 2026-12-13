@@ -5,6 +5,7 @@ import math
 from pathlib import Path
 from threading import Lock
 import time
+import uuid
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
@@ -37,6 +38,7 @@ def load_state_manager():
         "deepcopy": deepcopy,
         "math": math,
         "time": time,
+        "uuid": uuid,
         "String": lambda: SimpleNamespace(data=""),
         "PoseWithCovarianceStamped": lambda: pose(),
     }
@@ -423,12 +425,33 @@ class StartupAmclConfirmationTest(unittest.TestCase):
                     call.args[0].data
                     for call in self.node.screen_pub.publish.call_args_list
                 ]
+                warning_id = self.node.state.pending_undock_warning
                 self.assertEqual(
                     events,
-                    ["robot-error-undock"] + ([] if admin_open else ["robot-charging"]),
+                    [f"robot-error-undock:{warning_id}"]
+                    + ([] if admin_open else ["robot-charging"]),
                 )
                 self.assertEqual(self.node.state.last_screen, "robot-charging")
                 self.assertFalse(self.node.state.robot_active)
+
+    def test_undock_warning_is_resent_on_reconnect_until_confirmed(self):
+        self.node.state.robot_active = True
+        self.node.state.last_undocked_monotonic = 100.0
+        self.node.on_recharge_event(SimpleNamespace(data="0ROBOT-CHARGING"))
+        warning_id = self.node.state.pending_undock_warning
+        self.node.screen_pub.reset_mock()
+
+        self.node.handle_socket_event("connect")
+        self.assertEqual(
+            self.node.screen_pub.publish.call_args.args[0].data,
+            f"robot-error-undock:{warning_id}",
+        )
+        self.assertFalse(self.node.handle_socket_event("undock_warning_dismiss", "old"))
+        self.assertEqual(self.node.state.pending_undock_warning, warning_id)
+        self.assertTrue(self.node.handle_socket_event("undock_warning_dismiss", warning_id))
+        self.node.screen_pub.reset_mock()
+        self.node.handle_socket_event("connect")
+        self.node.screen_pub.publish.assert_not_called()
 
     def test_normal_charging_does_not_show_undock_warning(self):
         self.node.state.robot_active = True

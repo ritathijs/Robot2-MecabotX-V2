@@ -98,6 +98,7 @@ class QuizSocketBridge(Node):
 
         # screen requests
         self.sio.on('robot-askScreen', lambda data=None: self._enqueue_event("screen_request", data))
+        self.sio.on('robot-undock-warning-dismiss', self._on_undock_warning_dismiss)
 
         # robot active button
         self.sio.on('robot-askIsActive', lambda data=None: self._enqueue_event("ask_is_active", data))
@@ -162,6 +163,16 @@ class QuizSocketBridge(Node):
     # -----------------------------
     # Queue helper (thread-safe)
     # -----------------------------
+    def _on_undock_warning_dismiss(self, warning_id):
+        # De socketthread bevestigt pas nadat de ROS-thread de status heeft verwerkt.
+        completed = threading.Event()
+        result = {}
+        self._enqueue_event("undock_warning_dismiss", (warning_id, completed, result))
+        if not completed.wait(2.0):
+            self.get_logger().error("Bevestiging sluiten vertrekwaarschuwing verlopen.")
+            return {"dismissed": False}
+        return {"dismissed": result.get("dismissed", False)}
+
     def _enqueue_event(self, event_name: str, data):
         try:
             self._event_queue.put_nowait((event_name, data))
@@ -234,6 +245,14 @@ class QuizSocketBridge(Node):
                     self._safe_state_callback("disconnect", data)
                 elif event_name == "connect_error":
                     self.get_logger().error(f"Socket connect error: {data}")
+                elif event_name == "undock_warning_dismiss":
+                    warning_id, completed, result = data
+                    try:
+                        result["dismissed"] = self._safe_state_callback(
+                            "undock_warning_dismiss", warning_id
+                        ) is True
+                    finally:
+                        completed.set()
                 elif event_name == "ask_is_active":
                     self._safe_state_callback("ask_is_active", self)
                 elif event_name == "active_button_toggled":
@@ -267,8 +286,10 @@ class QuizSocketBridge(Node):
             
         try:
             if self.sio.connected:
-                # Als het onze gecombineerde batterij-pulse is, splitsen we hem hier op!
-                if raw_data.startswith("BATTERY_PULSE:"):
+                # Het waarschuwings-ID reist als payload mee, niet als eventnaam.
+                if raw_data.startswith("robot-error-undock:"):
+                    self.sio.emit("robot-error-undock", raw_data.split(":", 1)[1])
+                elif raw_data.startswith("BATTERY_PULSE:"):
                     parts = raw_data.split(":")
                     bat_ok_str = parts[1]
                     voltage_value = round(float(parts[2]), 2)
@@ -320,7 +341,7 @@ class QuizSocketBridge(Node):
     def _safe_state_callback(self, event_name: str, data):
         try:
             if callable(self.state_manager_callback):
-                self.state_manager_callback(event_name, data)
+                return self.state_manager_callback(event_name, data)
         except Exception as e:
             self.get_logger().error(f"state_manager_callback fout voor '{event_name}': {e}")
 
